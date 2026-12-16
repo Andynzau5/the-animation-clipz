@@ -149,3 +149,6 @@ def create_story():
 
     if not story or len(story.strip()) < 500:
         raise RuntimeError("Story generation returned insufficient content.")
+
+# Extract a clean title for the filename
+match = re.search(
