@@ -1,4 +1,4 @@
-
+import time
 import os
 import re
 from pathlib import Path
@@ -107,58 +107,45 @@ story format.
 def create_story():
     print("Generating today's anime story...")
 
-    response = client.interactions.create(
-        model=MODEL,
-        input=PROMPT
-    )
+    response = None
+
+    for attempt in range(5):
+        try:
+            response = client.interactions.create(
+                model=MODEL,
+                input=PROMPT
+            )
+            break
+
+        except Exception as error:
+            error_message = str(error).lower()
+
+            retryable = any(code in error_message for code in [
+                "503",
+                "429",
+                "500",
+                "502",
+                "504",
+                "high demand",
+                "service_unavailable",
+                "resource_exhausted",
+                "too many requests"
+            ])
+
+            if not retryable or attempt == 4:
+                raise
+
+            wait_time = 10 * (2 ** attempt)
+
+            print(
+                f"Gemini temporarily unavailable. "
+                f"Attempt {attempt + 1}/5 failed. "
+                f"Retrying in {wait_time} seconds..."
+            )
+
+            time.sleep(wait_time)
 
     story = response.output_text
 
     if not story or len(story.strip()) < 500:
         raise RuntimeError("Story generation returned insufficient content.")
-
-    # Extract a clean title for the filename
-    match = re.search(
-        r"(?im)^# VIDEO TITLE\s*\n+(.+)$",
-        story
-    )
-
-    title = match.group(1).strip() if match else "Anime Story"
-
-    safe_title = re.sub(
-        r"[^a-zA-Z0-9]+",
-        "-",
-        title
-    ).strip("-").lower()[:60]
-
-    filename = (
-        f"{TODAY.isoformat()}-{safe_title}.md"
-    )
-
-    output_file = OUTPUT_DIR / filename
-
-    if output_file.exists():
-        print("Today's story already exists.")
-        return
-
-    document = f"""# THE ANIMATION CLIPZ
-
-Generated: {TODAY.isoformat()}
-
-Model: {MODEL}
-
----
-
-{story}
-"""
-
-    output_file.write_text(
-        document,
-        encoding="utf-8"
-    )
-
-    print(f"Story successfully saved: {output_file}")
-
-
-if __name__ == "__main__":
-    create_story()
