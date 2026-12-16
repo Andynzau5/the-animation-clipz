@@ -1,0 +1,11 @@
+the-animation-clipz/
+│
+├── .github/
+│   └── workflows/
+│       └── daily-story.yml
+│
+├── scripts/
+│   └── generate_story.py
+│
+└── stories/
+    └── .gitkeep
