@@ -47,6 +47,7 @@ jobs:
           python scripts/generate_images.py
 
       - name: Save generated story and image
+              if: always()
         run: |
           git config user.name "The Animation Clipz Bot"
           git config user.email "github-actions[bot]@users.noreply.github.com"
