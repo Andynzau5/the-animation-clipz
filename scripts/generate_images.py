@@ -1,86 +1,178 @@
-
 import os
 import re
-import json
+import time
 import base64
 from pathlib import Path
-from datetime import date
 
 import requests
 
-API_URL = "https://ai.api.nvidia.com/v1/cosmos/nvidia/cosmos3-nano"
-API_KEY = os.environ["NVIDIA_API_KEY"]
+API_KEY = os.environ["HORDE_API_KEY"]
 
-today = date.today().isoformat()
-stories_dir = Path("stories")
+BASE_URL = "https://aihorde.net/api/v2"
 
-# Find today's generated story
-story_files = sorted(stories_dir.glob(f"{today}*.md"))
-
-if not story_files:
-    raise FileNotFoundError(f"No story found for {today}")
-
-story_text = story_files[-1].read_text(encoding="utf-8")
-
-# Extract the eight scene visual prompts
-pattern = r"Detailed anime visual prompt:\s*(.*?)(?=\n\s*\d+\.\s*\*\*(?:Camera Movement|Sound Effects)|\n# SCENE|\Z)"
-prompts = re.findall(pattern, story_text, re.I | re.S)
-
-if not prompts:
-    raise ValueError("No visual prompts found in story.")
-
-output_dir = stories_dir / today
-output_dir.mkdir(parents=True, exist_ok=True)
-
-headers = {
-    "Authorization": f"Bearer {API_KEY}",
-    "Content-Type": "application/json",
-    "Accept": "application/json"
+HEADERS = {
+    "apikey": API_KEY,
+    "Client-Agent": "TheAnimationClipz:1.0:GitHubActions"
 }
 
-# First test only one image
-prompt = (
-    "Create a vertical 9:16 cinematic anime illustration. "
-    "An elderly Japanese watchmaker, age 78, thin silver-white "
-    "hair, round wire-rimmed glasses, kind hazel eyes, wearing "
-    "an emerald-green cardigan over a white shirt. He is working "
-    "on a brass pocket watch in a detailed old Tokyo clock shop. "
-    "Emotional atmosphere, beautiful lighting, detailed anime art. "
-    + prompts[0].strip()
-)
+def get_latest_story():
+    files = list(Path("stories").glob("*.md"))
 
-payload = {
-    "model_mode": "text2image",
-    "prompt": prompt[:18000],
-    "resolution": "720_9_16",
-    "num_inference_steps": 35,
-    "guidance_scale": 6
-}
+    if not files:
+        raise RuntimeError("No story Markdown file found in stories/")
 
-response = requests.post(
-    API_URL,
-    headers=headers,
-    json=payload,
-    timeout=300
-)
+    return max(files, key=lambda p: p.stat().st_mtime)
 
-if not response.ok:
-    raise RuntimeError(
-        f"NVIDIA API error {response.status_code}: "
-        f"{response.text[:1000]}"
+
+def extract_first_scene_prompt(story):
+    text = story.read_text(encoding="utf-8")
+
+    match = re.search(
+        r"\*\*Detailed anime visual prompt:\*\*\s*(.*?)(?=\n\*\*|\n# SCENE|\Z)",
+        text,
+        re.IGNORECASE | re.DOTALL
     )
 
-result = response.json()
+    if not match:
+        raise RuntimeError(
+            "Could not find the Detailed anime visual prompt in the story."
+        )
 
-if not result.get("b64_image"):
-    raise RuntimeError(
-        "NVIDIA returned no image. Response: "
-        + json.dumps(result)[:1000]
+    prompt = match.group(1).strip()
+
+    if not prompt:
+        raise RuntimeError("The first scene prompt is empty.")
+
+    return prompt
+
+
+def submit_generation(prompt):
+    payload = {
+        "prompt": (
+            "High quality anime illustration, cinematic composition, "
+            "beautiful detailed anime artwork, consistent characters, "
+            "vertical portrait composition. " + prompt
+        ),
+        "params": {
+            "width": 512,
+            "height": 896,
+            "steps": 20,
+            "cfg_scale": 7,
+            "sampler_name": "k_euler",
+            "karras": True,
+            "n": 1
+        },
+        "nsfw": False,
+        "censor_nsfw": True,
+        "r2": True,
+        "shared": False
+    }
+
+    response = requests.post(
+        f"{BASE_URL}/generate/async",
+        headers=HEADERS,
+        json=payload,
+        timeout=60
     )
 
-image_bytes = base64.b64decode(result["b64_image"])
+    if response.status_code not in (200, 202):
+        raise RuntimeError(
+            f"AI Horde submission failed: "
+            f"{response.status_code} {response.text}"
+        )
 
-image_path = output_dir / "scene_01.jpg"
-image_path.write_bytes(image_bytes)
+    data = response.json()
 
-print(f"Image successfully saved: {image_path}")
+    if "id" not in data:
+        raise RuntimeError(f"No generation ID returned: {data}")
+
+    print("AI Horde request submitted:", data["id"])
+    return data["id"]
+
+
+def wait_for_generation(request_id):
+    check_url = f"{BASE_URL}/generate/check/{request_id}"
+
+    for attempt in range(54):
+        response = requests.get(
+            check_url,
+            headers=HEADERS,
+            timeout=30
+        )
+        response.raise_for_status()
+
+        status = response.json()
+
+        print(
+            "Waiting:", status.get("waiting", 0),
+            "| Processing:", status.get("processing", 0),
+            "| Finished:", status.get("finished", 0)
+        )
+
+        if status.get("faulted"):
+            raise RuntimeError(f"AI Horde generation faulted: {status}")
+
+        if status.get("done"):
+            return
+
+        time.sleep(10)
+
+    raise TimeoutError(
+        "Image generation did not finish within nine minutes. "
+        "The AI Horde queue may be busy."
+    )
+
+
+def download_image(request_id, story):
+    response = requests.get(
+        f"{BASE_URL}/generate/status/{request_id}",
+        headers=HEADERS,
+        timeout=60
+    )
+    response.raise_for_status()
+
+    data = response.json()
+    generations = data.get("generations", [])
+
+    if not generations:
+        raise RuntimeError(f"No image was returned: {data}")
+
+    image_data = generations[0].get("img")
+
+    if not image_data:
+        raise RuntimeError("The generated image has no image data.")
+
+    if image_data.startswith("http"):
+        image_response = requests.get(image_data, timeout=60)
+        image_response.raise_for_status()
+        image_bytes = image_response.content
+    else:
+        if image_data.startswith("data:"):
+            image_data = image_data.split(",", 1)[1]
+
+        image_bytes = base64.b64decode(image_data)
+
+    output_dir = Path("stories") / story.stem
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    output_file = output_dir / "scene_01.webp"
+    output_file.write_bytes(image_bytes)
+
+    print("Image successfully saved:", output_file)
+
+
+def main():
+    story = get_latest_story()
+    print("Using story:", story)
+
+    prompt = extract_first_scene_prompt(story)
+
+    request_id = submit_generation(prompt)
+    wait_for_generation(request_id)
+    download_image(request_id, story)
+
+    print("First anime scene generated successfully!")
+
+
+if __name__ == "__main__":
+    main()
