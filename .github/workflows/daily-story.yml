@@ -3,8 +3,7 @@ name: The Animation Clipz - Daily Story Generator
 
 on:
   schedule:
-    - cron: "15 6 * * *"
-      timezone: "Africa/Nairobi"
+    - cron: "15 3 * * *"
 
   workflow_dispatch:
 
@@ -18,6 +17,7 @@ concurrency:
 jobs:
   generate-story:
     runs-on: ubuntu-latest
+    timeout-minutes: 360
 
     steps:
       - name: Get repository files
@@ -40,20 +40,22 @@ jobs:
         run: |
           python scripts/generate_story.py
 
-      - name: Generate first anime scene
+      - name: Generate all eight anime scenes
         env:
           HORDE_API_KEY: ${{ secrets.HORDE_API_KEY }}
         run: |
           python scripts/generate_images.py
 
-      - name: Save generated story and image
-              if: always()
+      - name: Save generated stories and images
+        if: always()
         run: |
           git config user.name "The Animation Clipz Bot"
           git config user.email "github-actions[bot]@users.noreply.github.com"
+
           git add stories/
+
           if ! git diff --cached --quiet; then
-            git commit -m "Add daily anime story and first scene"
+            git commit -m "Add daily anime story and generated scenes"
             git push
           else
             echo "No new files to save."
