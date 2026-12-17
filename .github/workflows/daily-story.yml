@@ -5,6 +5,7 @@ on:
   schedule:
     - cron: "15 6 * * *"
       timezone: "Africa/Nairobi"
+
   workflow_dispatch:
 
 permissions:
@@ -39,7 +40,7 @@ jobs:
         run: |
           python scripts/generate_story.py
 
-            - name: Generate first anime scene
+      - name: Generate first anime scene
         env:
           HORDE_API_KEY: ${{ secrets.HORDE_API_KEY }}
         run: |
