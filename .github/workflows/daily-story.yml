@@ -39,9 +39,9 @@ jobs:
         run: |
           python scripts/generate_story.py
 
-      - name: Generate first anime scene
+            - name: Generate first anime scene
         env:
-          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          HORDE_API_KEY: ${{ secrets.HORDE_API_KEY }}
         run: |
           python scripts/generate_images.py
 
