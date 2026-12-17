@@ -1,3 +1,4 @@
+
 import os
 import re
 import time
@@ -7,7 +8,6 @@ from pathlib import Path
 import requests
 
 API_KEY = os.environ["HORDE_API_KEY"]
-
 BASE_URL = "https://aihorde.net/api/v2"
 
 HEADERS = {
@@ -15,11 +15,12 @@ HEADERS = {
     "Client-Agent": "TheAnimationClipz:1.0:GitHubActions"
 }
 
+
 def get_latest_story():
     files = list(Path("stories").glob("*.md"))
 
     if not files:
-        raise RuntimeError("No story Markdown file found in stories/")
+        raise RuntimeError("No story Markdown file found.")
 
     return max(files, key=lambda p: p.stat().st_mtime)
 
@@ -34,14 +35,12 @@ def extract_first_scene_prompt(story):
     )
 
     if not match:
-        raise RuntimeError(
-            "Could not find the Detailed anime visual prompt in the story."
-        )
+        raise RuntimeError("First scene visual prompt not found.")
 
     prompt = match.group(1).strip()
 
     if not prompt:
-        raise RuntimeError("The first scene prompt is empty.")
+        raise RuntimeError("First scene prompt is empty.")
 
     return prompt
 
@@ -50,10 +49,10 @@ def submit_generation(prompt):
     payload = {
         "prompt": (
             "High quality anime illustration, cinematic composition, "
-            "beautiful detailed anime artwork, consistent characters, "
-            "vertical portrait composition. " + prompt
+            "beautiful detailed anime artwork, consistent characters. "
+            + prompt
         ),
-                "params": {
+        "params": {
             "width": 384,
             "height": 576,
             "steps": 10,
@@ -61,7 +60,6 @@ def submit_generation(prompt):
             "sampler_name": "k_euler",
             "karras": True,
             "n": 1
-        },
         },
         "nsfw": False,
         "censor_nsfw": True,
@@ -87,16 +85,16 @@ def submit_generation(prompt):
     if "id" not in data:
         raise RuntimeError(f"No generation ID returned: {data}")
 
-    print("AI Horde request submitted:", data["id"])
+    print("Generation submitted:", data["id"])
     return data["id"]
 
 
 def wait_for_generation(request_id):
-    check_url = f"{BASE_URL}/generate/check/{request_id}"
+    url = f"{BASE_URL}/generate/check/{request_id}"
 
     for attempt in range(54):
         response = requests.get(
-            check_url,
+            url,
             headers=HEADERS,
             timeout=30
         )
@@ -111,22 +109,21 @@ def wait_for_generation(request_id):
         )
 
         if status.get("faulted"):
-            raise RuntimeError(f"AI Horde generation faulted: {status}")
+            raise RuntimeError(f"Generation faulted: {status}")
 
         if status.get("done"):
             return
 
         time.sleep(10)
 
-    raise TimeoutError(
-        "Image generation did not finish within nine minutes. "
-        "The AI Horde queue may be busy."
-    )
+    raise TimeoutError("Image generation timed out after nine minutes.")
 
 
 def download_image(request_id, story):
+    url = f"{BASE_URL}/generate/status/{request_id}"
+
     response = requests.get(
-        f"{BASE_URL}/generate/status/{request_id}",
+        url,
         headers=HEADERS,
         timeout=60
     )
@@ -136,12 +133,12 @@ def download_image(request_id, story):
     generations = data.get("generations", [])
 
     if not generations:
-        raise RuntimeError(f"No image was returned: {data}")
+        raise RuntimeError(f"No generated image found: {data}")
 
     image_data = generations[0].get("img")
 
     if not image_data:
-        raise RuntimeError("The generated image has no image data.")
+        raise RuntimeError("Image data is missing.")
 
     if image_data.startswith("http"):
         image_response = requests.get(image_data, timeout=60)
@@ -159,7 +156,7 @@ def download_image(request_id, story):
     output_file = output_dir / "scene_01.webp"
     output_file.write_bytes(image_bytes)
 
-    print("Image successfully saved:", output_file)
+    print("Image saved successfully:", output_file)
 
 
 def main():
