@@ -53,14 +53,15 @@ def submit_generation(prompt):
             "beautiful detailed anime artwork, consistent characters, "
             "vertical portrait composition. " + prompt
         ),
-        "params": {
-            "width": 512,
-            "height": 896,
-            "steps": 20,
+                "params": {
+            "width": 384,
+            "height": 576,
+            "steps": 10,
             "cfg_scale": 7,
             "sampler_name": "k_euler",
             "karras": True,
             "n": 1
+        },
         },
         "nsfw": False,
         "censor_nsfw": True,
