@@ -49,8 +49,8 @@ def submit_generation(prompt):
     payload = {
         "prompt": (
             "High quality anime illustration, cinematic composition, "
-            "beautiful detailed anime artwork, consistent characters. "
-            + prompt
+            "detailed anime artwork, beautiful lighting, "
+            "professional anime background art. " + prompt
         ),
         "params": {
             "width": 384,
@@ -85,14 +85,17 @@ def submit_generation(prompt):
     if "id" not in data:
         raise RuntimeError(f"No generation ID returned: {data}")
 
-    print("Generation submitted:", data["id"])
-    return data["id"]
+    request_id = data["id"]
+
+    print("Image request submitted:", request_id)
+
+    return request_id
 
 
 def wait_for_generation(request_id):
     url = f"{BASE_URL}/generate/check/{request_id}"
 
-    for attempt in range(54):
+    for attempt in range(102):
         response = requests.get(
             url,
             headers=HEADERS,
@@ -103,20 +106,33 @@ def wait_for_generation(request_id):
         status = response.json()
 
         print(
-            "Waiting:", status.get("waiting", 0),
-            "| Processing:", status.get("processing", 0),
-            "| Finished:", status.get("finished", 0)
+            f"Queue position: {status.get('queue_position', 'Unknown')} | "
+            f"Estimated wait: {status.get('wait_time', 'Unknown')} sec | "
+            f"Eligible workers: {status.get('eligible_workers', 'Unknown')} | "
+            f"Waiting: {status.get('waiting', 0)} | "
+            f"Processing: {status.get('processing', 0)}"
         )
 
         if status.get("faulted"):
-            raise RuntimeError(f"Generation faulted: {status}")
+            raise RuntimeError(
+                f"AI Horde generation failed: {status}"
+            )
 
         if status.get("done"):
+            print("Image generation completed!")
             return
+
+        if status.get("is_possible") is False:
+            raise RuntimeError(
+                "No compatible AI Horde workers are currently available."
+            )
 
         time.sleep(10)
 
-    raise TimeoutError("Image generation timed out after nine minutes.")
+    raise TimeoutError(
+        "Image generation did not finish within 17 minutes. "
+        "The worker queue may be too busy."
+    )
 
 
 def download_image(request_id, story):
@@ -133,17 +149,21 @@ def download_image(request_id, story):
     generations = data.get("generations", [])
 
     if not generations:
-        raise RuntimeError(f"No generated image found: {data}")
+        raise RuntimeError("AI Horde returned no generated images.")
 
     image_data = generations[0].get("img")
 
     if not image_data:
-        raise RuntimeError("Image data is missing.")
+        raise RuntimeError("Generated image data is missing.")
 
     if image_data.startswith("http"):
-        image_response = requests.get(image_data, timeout=60)
+        image_response = requests.get(
+            image_data,
+            timeout=60
+        )
         image_response.raise_for_status()
         image_bytes = image_response.content
+
     else:
         if image_data.startswith("data:"):
             image_data = image_data.split(",", 1)[1]
@@ -160,16 +180,23 @@ def download_image(request_id, story):
 
 
 def main():
+    print("Starting The Animation Clipz image generator...")
+
     story = get_latest_story()
+
     print("Using story:", story)
 
     prompt = extract_first_scene_prompt(story)
 
+    print("First scene prompt extracted.")
+
     request_id = submit_generation(prompt)
+
     wait_for_generation(request_id)
+
     download_image(request_id, story)
 
-    print("First anime scene generated successfully!")
+    print("SUCCESS: First anime scene generated!")
 
 
 if __name__ == "__main__":
