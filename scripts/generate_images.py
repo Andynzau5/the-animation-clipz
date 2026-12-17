@@ -25,33 +25,83 @@ def get_latest_story():
     return max(files, key=lambda p: p.stat().st_mtime)
 
 
-def extract_first_scene_prompt(story):
-    text = story.read_text(encoding="utf-8")
-
+def extract_character_descriptions(text):
     match = re.search(
-        r"\*\*Detailed anime visual prompt:\*\*\s*(.*?)(?=\n\*\*|\n# SCENE|\Z)",
-        text,
-        re.IGNORECASE | re.DOTALL
+        r"(?ims)^# CHARACTER DESCRIPTIONS\s*(.*?)(?=^# SCENE\s+1\b)",
+        text
     )
 
-    if not match:
-        raise RuntimeError("First scene visual prompt not found.")
+    if match:
+        return match.group(1).strip()
 
-    prompt = match.group(1).strip()
-
-    if not prompt:
-        raise RuntimeError("First scene prompt is empty.")
-
-    return prompt
+    return ""
 
 
-def submit_generation(prompt):
+def extract_scenes(story):
+    text = story.read_text(encoding="utf-8")
+
+    characters = extract_character_descriptions(text)
+
+    headings = list(re.finditer(
+        r"(?im)^# SCENE\s+(\d+)\s*$",
+        text
+    ))
+
+    scenes = []
+
+    for index, heading in enumerate(headings):
+        scene_number = int(heading.group(1))
+
+        if scene_number > 8:
+            continue
+
+        end = (
+            headings[index + 1].start()
+            if index + 1 < len(headings)
+            else len(text)
+        )
+
+        scene_text = text[heading.end():end]
+
+        prompt_match = re.search(
+            r"\*\*Detailed anime visual prompt:\*\*\s*(.*?)(?=\n\*\*|\Z)",
+            scene_text,
+            re.IGNORECASE | re.DOTALL
+        )
+
+        if not prompt_match:
+            print(f"Scene {scene_number}: prompt not found.")
+            continue
+
+        prompt = prompt_match.group(1).strip()
+
+        if prompt:
+            scenes.append({
+                "number": scene_number,
+                "prompt": prompt,
+                "characters": characters
+            })
+
+    if not scenes:
+        raise RuntimeError("No scene prompts were found.")
+
+    return scenes
+
+
+def submit_generation(prompt, characters):
+    full_prompt = (
+        "High quality cinematic anime illustration, "
+        "beautiful detailed anime artwork, "
+        "consistent character appearance, "
+        "professional anime background art. "
+        "Character reference descriptions: "
+        + characters
+        + " Scene description: "
+        + prompt
+    )
+
     payload = {
-        "prompt": (
-            "High quality anime illustration, cinematic composition, "
-            "detailed anime artwork, beautiful lighting, "
-            "professional anime background art. " + prompt
-        ),
+        "prompt": full_prompt,
         "params": {
             "width": 384,
             "height": 576,
@@ -87,7 +137,7 @@ def submit_generation(prompt):
 
     request_id = data["id"]
 
-    print("Image request submitted:", request_id)
+    print("Generation submitted:", request_id)
 
     return request_id
 
@@ -106,36 +156,26 @@ def wait_for_generation(request_id):
         status = response.json()
 
         print(
-            f"Queue position: {status.get('queue_position', 'Unknown')} | "
-            f"Estimated wait: {status.get('wait_time', 'Unknown')} sec | "
-            f"Eligible workers: {status.get('eligible_workers', 'Unknown')} | "
-            f"Waiting: {status.get('waiting', 0)} | "
-            f"Processing: {status.get('processing', 0)}"
+            f"Queue: {status.get('waiting', 0)} | "
+            f"Processing: {status.get('processing', 0)} | "
+            f"Finished: {status.get('finished', 0)}"
         )
 
         if status.get("faulted"):
-            raise RuntimeError(
-                f"AI Horde generation failed: {status}"
-            )
+            raise RuntimeError(f"Generation faulted: {status}")
 
         if status.get("done"):
-            print("Image generation completed!")
             return
 
         if status.get("is_possible") is False:
-            raise RuntimeError(
-                "No compatible AI Horde workers are currently available."
-            )
+            raise RuntimeError("No compatible workers available.")
 
         time.sleep(10)
 
-    raise TimeoutError(
-        "Image generation did not finish within 17 minutes. "
-        "The worker queue may be too busy."
-    )
+    raise TimeoutError("Generation timed out after 17 minutes.")
 
 
-def download_image(request_id, story):
+def download_image(request_id, output_file):
     url = f"{BASE_URL}/generate/status/{request_id}"
 
     response = requests.get(
@@ -149,54 +189,77 @@ def download_image(request_id, story):
     generations = data.get("generations", [])
 
     if not generations:
-        raise RuntimeError("AI Horde returned no generated images.")
+        raise RuntimeError("No generated image returned.")
 
     image_data = generations[0].get("img")
 
     if not image_data:
-        raise RuntimeError("Generated image data is missing.")
+        raise RuntimeError("Image data is missing.")
 
     if image_data.startswith("http"):
-        image_response = requests.get(
-            image_data,
-            timeout=60
-        )
+        image_response = requests.get(image_data, timeout=60)
         image_response.raise_for_status()
         image_bytes = image_response.content
-
     else:
         if image_data.startswith("data:"):
             image_data = image_data.split(",", 1)[1]
 
         image_bytes = base64.b64decode(image_data)
 
-    output_dir = Path("stories") / story.stem
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    output_file = output_dir / "scene_01.webp"
     output_file.write_bytes(image_bytes)
 
-    print("Image saved successfully:", output_file)
+    print("Saved:", output_file)
 
 
 def main():
-    print("Starting The Animation Clipz image generator...")
-
     story = get_latest_story()
 
     print("Using story:", story)
 
-    prompt = extract_first_scene_prompt(story)
+    scenes = extract_scenes(story)
 
-    print("First scene prompt extracted.")
+    print("Scenes found:", len(scenes))
 
-    request_id = submit_generation(prompt)
+    output_dir = Path("stories") / story.stem
+    output_dir.mkdir(parents=True, exist_ok=True)
 
-    wait_for_generation(request_id)
+    failures = []
 
-    download_image(request_id, story)
+    for scene in scenes:
+        number = scene["number"]
 
-    print("SUCCESS: First anime scene generated!")
+        print(f"\nGenerating scene {number} of 8...")
+
+        output_file = output_dir / f"scene_{number:02d}.webp"
+
+        try:
+            request_id = submit_generation(
+                scene["prompt"],
+                scene["characters"]
+            )
+
+            wait_for_generation(request_id)
+
+            download_image(request_id, output_file)
+
+        except Exception as error:
+            print(f"Scene {number} failed: {error}")
+            failures.append(number)
+
+    successful = len(scenes) - len(failures)
+
+    print("\nIMAGE GENERATION SUMMARY")
+    print("Successful:", successful)
+    print("Failed:", len(failures))
+
+    if failures:
+        print("Failed scene numbers:", failures)
+
+        raise RuntimeError(
+            "Some scenes failed. Check the logs and saved images."
+        )
+
+    print("SUCCESS: All eight anime scenes generated!")
 
 
 if __name__ == "__main__":
