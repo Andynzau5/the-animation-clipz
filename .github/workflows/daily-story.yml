@@ -36,7 +36,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install google-genai requests pillow
+          pip install google-genai requests pillow edge-tts
 
       - name: Generate anime story
         env:
@@ -55,7 +55,11 @@ jobs:
         run: |
           python scripts/create_video.py
 
-      - name: Save stories, images and videos
+      - name: Generate narration and character voices
+        run: |
+          python scripts/generate_voice.py
+
+      - name: Save stories, images, videos and audio
         if: always()
         run: |
           git config user.name "The Animation Clipz Bot"
@@ -64,7 +68,7 @@ jobs:
           git add stories/
 
           if ! git diff --cached --quiet; then
-            git commit -m "Add daily anime story, scenes and video"
+            git commit -m "Add daily anime story, scenes, video and voices"
             git push
           else
             echo "No new files to save."
