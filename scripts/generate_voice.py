@@ -1,9 +1,9 @@
+
 import asyncio
 import re
 from pathlib import Path
 
 import edge_tts
-
 
 STORY_DIR = Path("stories")
 
@@ -20,10 +20,17 @@ def get_latest_story():
     if not files:
         raise RuntimeError("No story file found.")
 
-    return max(files, key=lambda file: file.stat().st_mtime)
+    return max(files, key=lambda f: f.stat().st_mtime)
 
 
-def extract_scene_content(text):
+def clean_speech(text):
+    text = re.sub(r'\([^)]*\)', '', text)
+    text = re.sub(r'\*+', '', text)
+    text = text.strip(' "\'“”')
+    return text.strip()
+
+
+def extract_scenes(text):
     headings = list(re.finditer(
         r"(?im)^# SCENE\s+(\d+)\s*$",
         text
@@ -42,48 +49,39 @@ def extract_scene_content(text):
 
         section = text[heading.end():end]
 
-        narration_match = re.search(
-            r"\*\*Narration:\*\*\s*(.*?)(?=\n\d+\.\s*\*\*|\Z)",
-            section,
-            re.DOTALL
-        )
-
-        narration = (
-            narration_match.group(1).strip()
-            if narration_match else ""
-        )
-
+        narration = ""
         dialogue = []
 
-        dialogue_section = re.search(
-            r"\*\*Character Dialogue:\*\*\s*(.*?)(?=\n\d+\.\s*\*\*|\Z)",
+        narration_match = re.search(
+            r"\*\*Narration:\*\*\s*(.*?)(?=\n\s*\d+\.\s*\*\*|\Z)",
             section,
             re.DOTALL
         )
 
-        if dialogue_section:
-            for line in dialogue_section.group(1).splitlines():
-                match = re.search(
-                    r"\*\*([A-Za-z]+):\*\*\s*(.*)",
-                    line
+        if narration_match:
+            narration = narration_match.group(1).strip()
+
+        dialogue_match = re.search(
+            r"\*\*Character Dialogue:\*\*\s*(.*?)(?=\n\s*\d+\.\s*\*\*|\Z)",
+            section,
+            re.DOTALL
+        )
+
+        if dialogue_match:
+            dialogue_text = dialogue_match.group(1)
+
+            for character in ["Lyra", "Elijah"]:
+                pattern = (
+                    r"\*\*" + character + r":\*\*\s*(.*)"
                 )
 
-                if not match:
-                    continue
+                match = re.search(pattern, dialogue_text)
 
-                character = match.group(1)
-                speech = match.group(2).strip()
+                if match:
+                    speech = clean_speech(match.group(1))
 
-                speech = re.sub(
-                    r'^[("“]?\([^)]*\)[)"”]?\s*',
-                    "",
-                    speech
-                )
-
-                speech = speech.strip(' "\'“”')
-
-                if speech and character in VOICES:
-                    dialogue.append((character, speech))
+                    if speech:
+                        dialogue.append((character, speech))
 
         if narration or dialogue:
             scenes.append({
@@ -96,9 +94,6 @@ def extract_scene_content(text):
 
 
 async def generate_voice(text, voice, output_file, pitch="+0Hz"):
-    if not text:
-        return
-
     communication = edge_tts.Communicate(
         text=text,
         voice=voice,
@@ -108,17 +103,16 @@ async def generate_voice(text, voice, output_file, pitch="+0Hz"):
 
     await communication.save(str(output_file))
 
-    print("Voice saved:", output_file)
+    print("Generated:", output_file)
 
 
 async def main():
     story = get_latest_story()
 
-    print("Using story:", story)
+    print("Reading story:", story)
 
-    scenes = extract_scene_content(
-        story.read_text(encoding="utf-8")
-    )
+    text = story.read_text(encoding="utf-8")
+    scenes = extract_scenes(text)
 
     if not scenes:
         raise RuntimeError("No narration or dialogue found.")
@@ -129,7 +123,7 @@ async def main():
     for scene in scenes:
         number = scene["number"]
 
-        print(f"\nGenerating voices for scene {number}...")
+        print(f"\nProcessing scene {number}")
 
         if scene["narration"]:
             await generate_voice(
@@ -139,17 +133,16 @@ async def main():
             )
 
         for character, speech in scene["dialogue"]:
+            print(f"Dialogue detected for {character}: {speech}")
+
             await generate_voice(
                 speech,
                 VOICES[character],
-                audio_dir / (
-                    f"scene_{number:02d}_{character.lower()}.mp3"
-                ),
+                audio_dir / f"scene_{number:02d}_{character.lower()}.mp3",
                 pitch="-8Hz" if character == "Elijah" else "+2Hz"
             )
 
-    print("\nSUCCESS: All available voice clips generated!")
-    print("Audio folder:", audio_dir)
+    print("\nSUCCESS: Voice generation completed!")
 
 
 if __name__ == "__main__":
